@@ -156,3 +156,81 @@ FUNCTION z_al11_read_file.
   ev_message = |{ ev_line_count } { COND string( WHEN iv_binary = abap_true THEN 'bytes' ELSE 'lines' ) } read from { lv_file }|.
 
 ENDFUNCTION.
+
+
+*&---------------------------------------------------------------------*
+*& Function module Z_AL11_LIST_FILES  (function group ZAL11)
+*&---------------------------------------------------------------------*
+*& Lists the files of an application-server directory (AL11).
+*& Background-safe (no dialog/GUI). Uses the standard FM
+*& EPS2_GET_DIRECTORY_LISTING, which reads the directory on the
+*& application server the job runs on.
+*&
+*& Authorization: S_DATASET (activity 33, file name = directory/*) and
+*& S_C_FUNCT for the C call is NOT needed (EPS2 uses a kernel call).
+*&---------------------------------------------------------------------*
+
+FUNCTION z_al11_list_files.
+*"----------------------------------------------------------------------
+*"*"Local Interface:
+*"  IMPORTING
+*"     VALUE(IV_DIRECTORY) TYPE  STRING
+*"     VALUE(IV_MASK)      TYPE  STRING DEFAULT '*'
+*"  EXPORTING
+*"     VALUE(EV_COUNT)     TYPE  I
+*"     VALUE(EV_MESSAGE)   TYPE  STRING
+*"  TABLES
+*"      ET_FILES          STRUCTURE  EPS2FILI
+*"  EXCEPTIONS
+*"      NO_DIRECTORY
+*"      NO_AUTHORITY
+*"      LIST_ERROR
+*"----------------------------------------------------------------------
+* IV_DIRECTORY  e.g. /nfs/a248_sap/SI4/Kardex/Historique
+* IV_MASK       file name pattern, e.g. '*.csv' (default: all)
+* ET_FILES      NAME / SIZE / MTIME ... as in EPS2FILI
+
+  DATA lv_dir  TYPE eps2filnam.
+  DATA lv_mask TYPE eps2filnam.
+
+  CLEAR: et_files[], ev_count, ev_message.
+
+  IF iv_directory IS INITIAL.
+    ev_message = 'No directory supplied'.
+    RAISE no_directory.
+  ENDIF.
+
+  lv_dir  = replace( val = condense( iv_directory ) regex = `/$` with = `` ).
+  lv_mask = COND #( WHEN iv_mask IS INITIAL THEN `*` ELSE iv_mask ).
+
+  CALL FUNCTION 'EPS2_GET_DIRECTORY_LISTING'
+    EXPORTING
+      iv_dir_name            = lv_dir
+      file_mask              = lv_mask
+    TABLES
+      dir_list               = et_files
+    EXCEPTIONS
+      invalid_eps_subdir     = 1
+      sapgparam_failed       = 2
+      build_directory_failed = 3
+      no_authorization       = 4
+      read_directory_failed  = 5
+      too_many_read_errors   = 6
+      empty_directory_list   = 7
+      OTHERS                 = 8.
+
+  CASE sy-subrc.
+    WHEN 0.
+      ev_count   = lines( et_files ).
+      ev_message = |{ ev_count } entries in { lv_dir }|.
+    WHEN 7.                                   " empty directory is not an error
+      ev_message = |Directory { lv_dir } is empty / no match for { lv_mask }|.
+    WHEN 4.
+      ev_message = |No authorization for { lv_dir }|.
+      RAISE no_authority.
+    WHEN OTHERS.
+      ev_message = |Cannot list { lv_dir } (sy-subrc { sy-subrc })|.
+      RAISE list_error.
+  ENDCASE.
+
+ENDFUNCTION.

@@ -55,3 +55,27 @@ START-OF-SELECTION.
   LOOP AT lt_lines INTO DATA(lv_line).
     " ... process line ...
   ENDLOOP.
+
+
+*&---------------------------------------------------------------------*
+*& Example: list a directory, then read every file (run in background)
+*&---------------------------------------------------------------------*
+* DATA lt_files TYPE STANDARD TABLE OF eps2fili WITH EMPTY KEY.
+* DATA lv_dir   TYPE string VALUE '/nfs/a248_sap/SI4/Kardex/Historique'.
+*
+* CALL FUNCTION 'Z_AL11_LIST_FILES'
+*   EXPORTING  iv_directory = lv_dir
+*              iv_mask      = '*.csv'
+*   IMPORTING  ev_message   = lv_msg
+*   TABLES     et_files     = lt_files
+*   EXCEPTIONS no_directory = 1 no_authority = 2 list_error = 3 OTHERS = 4.
+* IF sy-subrc <> 0.
+*   MESSAGE |{ lv_msg }| TYPE 'E'.
+* ENDIF.
+*
+* LOOP AT lt_files INTO DATA(ls_file).
+*   CALL FUNCTION 'Z_AL11_READ_FILE'
+*     EXPORTING  iv_filename = |{ lv_dir }/{ ls_file-name }|
+*     IMPORTING  et_lines    = lt_lines
+*     EXCEPTIONS OTHERS      = 1.
+* ENDLOOP.
