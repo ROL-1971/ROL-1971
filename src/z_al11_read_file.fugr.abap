@@ -161,76 +161,111 @@ ENDFUNCTION.
 *&---------------------------------------------------------------------*
 *& Function module Z_AL11_LIST_FILES  (function group ZAL11)
 *&---------------------------------------------------------------------*
-*& Lists the files of an application-server directory (AL11).
-*& Background-safe (no dialog/GUI). Uses the standard FM
-*& EPS2_GET_DIRECTORY_LISTING, which reads the directory on the
-*& application server the job runs on.
+*& Lists the entries of an application-server directory (AL11).
+*& Background-safe (no dialog/GUI). No standard directory FM is used:
+*& "ls -1p <dir>" is started through the FILTER addition of
+*& OPEN DATASET (same technique as ZMM_CREATE_KARDEX_DIR) and its
+*& output is read line by line. /dev/null is the dummy dataset, as ls
+*& ignores its input.
 *&
-*& Authorization: S_DATASET (activity 33, file name = directory/*) and
-*& S_C_FUNCT for the C call is NOT needed (EPS2 uses a kernel call).
+*& Prerequisites:
+*&   - Unix/Linux application server
+*&   - S_DATASET for the caller: activity 33 + A7 (read with filter),
+*&     file name /dev/null (and the directory)
 *&---------------------------------------------------------------------*
 
 FUNCTION z_al11_list_files.
 *"----------------------------------------------------------------------
 *"*"Local Interface:
 *"  IMPORTING
-*"     VALUE(IV_DIRECTORY) TYPE  STRING
-*"     VALUE(IV_MASK)      TYPE  STRING DEFAULT '*'
+*"     VALUE(IV_DIRECTORY)    TYPE  STRING
+*"     VALUE(IV_MASK)         TYPE  STRING DEFAULT '*'
+*"     VALUE(IV_WITH_DIRS)    TYPE  ABAP_BOOL DEFAULT ABAP_FALSE
 *"  EXPORTING
-*"     VALUE(EV_COUNT)     TYPE  I
-*"     VALUE(EV_MESSAGE)   TYPE  STRING
-*"  TABLES
-*"      ET_FILES          STRUCTURE  EPS2FILI
+*"     VALUE(ET_FILES)        TYPE  STRING_TABLE
+*"     VALUE(EV_COUNT)        TYPE  I
+*"     VALUE(EV_MESSAGE)      TYPE  STRING
 *"  EXCEPTIONS
 *"      NO_DIRECTORY
+*"      INVALID_NAME
 *"      NO_AUTHORITY
 *"      LIST_ERROR
 *"----------------------------------------------------------------------
 * IV_DIRECTORY  e.g. /nfs/a248_sap/SI4/Kardex/Historique
-* IV_MASK       file name pattern, e.g. '*.csv' (default: all)
-* ET_FILES      NAME / SIZE / MTIME ... as in EPS2FILI
+* IV_MASK       ABAP pattern for CP, e.g. '*.csv' (default: all)
+* IV_WITH_DIRS  X -> sub directories are returned too (suffix '/')
+* ET_FILES      plain names (no path)
 
-  DATA lv_dir  TYPE eps2filnam.
-  DATA lv_mask TYPE eps2filnam.
+  DATA lv_dir  TYPE string.
+  DATA lv_cmd  TYPE string.
+  DATA lv_line TYPE string.
+  DATA lv_null TYPE string VALUE '/dev/null'.
+  DATA lx_auth TYPE REF TO cx_sy_file_authority.
+  DATA lx_file TYPE REF TO cx_sy_file_access_error.
 
-  CLEAR: et_files[], ev_count, ev_message.
+  CLEAR: et_files, ev_count, ev_message.
 
   IF iv_directory IS INITIAL.
     ev_message = 'No directory supplied'.
     RAISE no_directory.
   ENDIF.
 
-  lv_dir  = replace( val = condense( iv_directory ) regex = `/$` with = `` ).
-  lv_mask = COND #( WHEN iv_mask IS INITIAL THEN `*` ELSE iv_mask ).
+  lv_dir = replace( val = condense( iv_directory ) regex = `/{2,}` with = `/` occ = 0 ).
+  IF strlen( lv_dir ) > 1.
+    lv_dir = replace( val = lv_dir regex = `/$` with = `` ).
+  ENDIF.
 
-  CALL FUNCTION 'EPS2_GET_DIRECTORY_LISTING'
-    EXPORTING
-      iv_dir_name            = lv_dir
-      file_mask              = lv_mask
-    TABLES
-      dir_list               = et_files
-    EXCEPTIONS
-      invalid_eps_subdir     = 1
-      sapgparam_failed       = 2
-      build_directory_failed = 3
-      no_authorization       = 4
-      read_directory_failed  = 5
-      too_many_read_errors   = 6
-      empty_directory_list   = 7
-      OTHERS                 = 8.
+  " the path goes into a shell command -> allow only harmless characters
+  IF NOT matches( val = lv_dir regex = `/[A-Za-z0-9_./-]*` ).
+    ev_message = |Directory { lv_dir } contains forbidden characters|.
+    RAISE invalid_name.
+  ENDIF.
+  IF contains( val = lv_dir sub = `..` ).
+    ev_message = 'Directory must not contain ..'.
+    RAISE invalid_name.
+  ENDIF.
 
-  CASE sy-subrc.
-    WHEN 0.
-      ev_count   = lines( et_files ).
-      ev_message = |{ ev_count } entries in { lv_dir }|.
-    WHEN 7.                                   " empty directory is not an error
-      ev_message = |Directory { lv_dir } is empty / no match for { lv_mask }|.
-    WHEN 4.
-      ev_message = |No authorization for { lv_dir }|.
+  lv_cmd = |ls -1p { lv_dir }|.
+
+  TRY.
+      OPEN DATASET lv_null FOR INPUT IN TEXT MODE
+           ENCODING DEFAULT FILTER lv_cmd.
+    CATCH cx_sy_file_authority INTO lx_auth.
+      ev_message = lx_auth->get_text( ).
       RAISE no_authority.
-    WHEN OTHERS.
-      ev_message = |Cannot list { lv_dir } (sy-subrc { sy-subrc })|.
+    CATCH cx_sy_file_access_error INTO lx_file.
+      ev_message = lx_file->get_text( ).
       RAISE list_error.
-  ENDCASE.
+  ENDTRY.
+  IF sy-subrc <> 0.
+    ev_message = |Cannot list { lv_dir } (sy-subrc { sy-subrc })|.
+    RAISE list_error.
+  ENDIF.
+
+  DO.
+    READ DATASET lv_null INTO lv_line.
+    IF sy-subrc <> 0.
+      EXIT.
+    ENDIF.
+    IF lv_line IS INITIAL.
+      CONTINUE.
+    ENDIF.
+    IF lv_line CS 'ls: ' AND lv_line CS 'cannot access'.     " ls error text
+      CLOSE DATASET lv_null.
+      ev_message = lv_line.
+      RAISE list_error.
+    ENDIF.
+    IF lv_line CP '*/' AND iv_with_dirs = abap_false.
+      CONTINUE.
+    ENDIF.
+    IF iv_mask IS NOT INITIAL AND iv_mask <> '*' AND lv_line NP iv_mask.
+      CONTINUE.
+    ENDIF.
+    APPEND lv_line TO et_files.
+  ENDDO.
+  CLOSE DATASET lv_null.
+
+  ev_count   = lines( et_files ).
+  ev_message = |{ ev_count } entries in { lv_dir }|.
 
 ENDFUNCTION.
